@@ -574,9 +574,11 @@ class CloudGQLDriver(BaseDriver):
             add_time_series: bool = False,
             retention_time_sec: int = 0,
             time_offset_sec: int = 0,
-            sample_rate: int = -1,
+            sample_rate: float = -1,
             auto_create_metadata: bool = True,
             session_timeout_sec: int = 300,
+            session_id: Optional[str] = None,
+            close_session: bool = True,
     ) -> str:
         if csv_settings is None:
             csv_settings = CSVImportSettingsDefaultCloud()
@@ -595,18 +597,30 @@ class CloudGQLDriver(BaseDriver):
             "AddTimeSeries": add_time_series,
         }
         await self._bearer()
-        res = await self.http.post("/history/data/import", json=param)
-        sid = res.json()["Data"]["SessionID"]
+        if session_id is None:
+            res = await self.http.post("/history/data/import", json=param)
+            session_id = str(res.json()["Data"]["SessionID"])
 
-        hdrs = {"Content-Type": "text/csv"}
         try:
-            await self.http.post(f"/history/data/import/{sid}", content=file_bytes, headers=hdrs)
+            await self.http.post(
+                f"/history/data/import/{session_id}",
+                content=file_bytes,
+                headers={"Content-Type": "text/csv"},
+            )
+        except Exception:
+            close_session = True  # the caller does not get the ID of a new session
+            raise
         finally:
-            try:
-                await self.http.delete(f"/history/data/import/{sid}")
-            except Exception:
-                logger.exception("Failed to close import session %s", sid)
-        return str(sid)
+            if close_session:
+                try:
+                    await self.close_import_session(session_id)
+                except Exception:
+                    logger.exception("Failed to close import session %s", session_id)
+        return session_id
+
+    async def close_import_session(self, session_id: str) -> None:
+        await self._bearer()
+        await self.http.delete(f"/history/data/import/{session_id}")
 
     async def import_udbf(
             self,

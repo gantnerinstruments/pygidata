@@ -100,8 +100,15 @@ class BaseDriver(abc.ABC):
 
     def import_csv(self, source_id, source_name, file_bytes, target,
                    csv_settings, add_time_series, retention_time_sec,
-                   time_offset_sec, sample_rate, auto_create_metadata, session_timeout_sec):
+                   time_offset_sec, sample_rate, auto_create_metadata, session_timeout_sec,
+                   session_id=None, close_session=True):
         pass
+
+    def close_import_session(self, session_id):
+        raise NotImplementedError
+
+    def delete_buffer_source(self, source_id):
+        raise NotImplementedError("delete_buffer_source is not supported on cloud environments")
 
     def import_udbf(self, source_id, source_name, file_bytes,
                     target, add_time_series, sample_rate,

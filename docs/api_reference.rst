@@ -31,7 +31,8 @@ Return values
    * - ``export_csv`` / ``export_udbf``
      - File bytes, not a path or DataFrame.
    * - ``import_csv`` / ``import_udbf``
-     - Import session ID, not the destination source ID.
+     - Import session ID, not the destination source ID. See the docstring of ``import_csv`` before appending to a
+       stream of GI.bench or Q.core.
    * - ``get_measurement``
      - Measurement model or ``None``; local-only.
 

@@ -424,7 +424,7 @@ class GIDataClient:
             add_time_series: bool = False,
             retention_time_sec: int = 0,
             time_offset_sec: int = 0,
-            sample_rate: int = -1,
+            sample_rate: float = -1,
             auto_create_metadata: bool = True,
             session_timeout_sec: int = 300,
             **kw
@@ -445,6 +445,7 @@ class GIDataClient:
                     sample_rate=sample_rate,
                     auto_create_metadata=auto_create_metadata,
                     session_timeout_sec=session_timeout_sec,
+                    **kw
                 )
             )
 
@@ -466,10 +467,34 @@ class GIDataClient:
         raise NotImplementedError(f"Import for format={format} not supported.")
 
     def import_csv(self, source_id, source_name, file_bytes, **kw) -> str:
+        """Import CSV data into a stream and return the ID of the import session.
+
+        Pass `sample_rate` in Hz whenever it is known. Otherwise it is taken from the first two rows: a single row is
+        refused, and a gap right at the start leads to a wrong rate, with which GI.bench and Q.core drop rows.
+
+        GI.bench and Q.core keep an imported stream in memory, and every new session replaces it. To append to such a
+        stream, keep the session open: `close_session=False` for each part, the returned ID as `session_id` for the
+        next one, and `close_import_session()` at the end. Such a stream has no gaps: its rows are returned at equal
+        distances. A gap within one part is filled with the last value, a gap between two parts moves all later rows to
+        a wrong time. Fill gaps with rows without values yourself. The memory of the stream is reserved at once: 50 MB,
+        or what `retention_time_sec` needs at the given `sample_rate`.
+        GI.cloud stores every row as it is, and a stream can be continued with a new session at any time.
+        """
         return self.import_data(source_id, source_name, file_bytes, format=DataFormat.CSV, **kw)
 
     def import_udbf(self, source_id, source_name, file_bytes, **kw) -> str:
         return self.import_data(source_id, source_name, file_bytes, format=DataFormat.UDBF, **kw)
+
+    def close_import_session(self, session_id: str) -> None:
+        """Close a session that was kept open. While it is open, no other import into its stream is possible."""
+        _run(self._drivers["history"].close_import_session(session_id))
+
+    def delete_buffer_source(self, source_id: Union[UUID, int, str]) -> None:
+        """Remove an imported stream from GI.bench or Q.core. Not available on GI.cloud."""
+        driver = self._drivers["buffer"]
+        if isinstance(driver, CloudGQLDriver):
+            raise NotImplementedError("delete_buffer_source is not supported on cloud environments")
+        _run(driver.delete_buffer_source(source_id))
 
     # ------------------------ housekeeping --------------------------- #
     def close(self) -> None:

@@ -181,6 +181,9 @@ class HTTPTimeSeriesDriver(BaseDriver):
     async def delete_measurement_metadata(self, mid: Union[str, UUID]) -> None:
         await self.http.delete(f"/history/structure/measurements/{mid}/metadata")
 
+    async def delete_buffer_source(self, source_id: Union[str, int, UUID]) -> None:
+        await self.http.delete(f"/buffer/structure/sources/{source_id}")
+
     # -------- Data ---------------------------------------------------
     async def fetch_buffer(
             self,
@@ -200,10 +203,9 @@ class HTTPTimeSeriesDriver(BaseDriver):
         res = await self.http.post(f"/{self._root}/data",
                                    json=req.model_dump(by_alias=True, mode="json"))
 
-        if self._root == "history":
-            ts = HistorySuccess.model_validate(res.json()).first_timeseries()
-        else:
-            ts = BufferSuccess.model_validate(res.json()).first_timeseries()
+        ts = _first_timeseries(res, HistorySuccess if self._root == "history" else BufferSuccess)
+        if ts is None:
+            return pd.DataFrame()
 
         return _to_frame(ts, [UUID(str(v.VID)) for v in vars_])
 
@@ -248,7 +250,9 @@ class HTTPTimeSeriesDriver(BaseDriver):
             json=req.model_dump(by_alias=True, mode="json"),
         )
 
-        ts = HistorySuccess.model_validate(res.json()).first_timeseries()
+        ts = _first_timeseries(res, HistorySuccess)
+        if ts is None:
+            return pd.DataFrame()
         return _to_frame(ts, [UUID(str(v.VID)) for v in vars_])
 
     async def export(  # maps to /{root}/data
@@ -293,9 +297,11 @@ class HTTPTimeSeriesDriver(BaseDriver):
             add_time_series: bool = False,
             retention_time_sec: int = 0,
             time_offset_sec: int = 0,
-            sample_rate: int = -1,
+            sample_rate: float = -1,
             auto_create_metadata: bool = True,
             session_timeout_sec: int = 300,
+            session_id: Optional[str] = None,
+            close_session: bool = True,
     ) -> str:
         param = {
             "Type": "csv",
@@ -310,20 +316,28 @@ class HTTPTimeSeriesDriver(BaseDriver):
             "TimeOffsetSec": time_offset_sec,
             "AddTimeSeries": add_time_series,
         }
-        res = await self.http.post("/history/data/import", json=param)
-        sid = res.json()["Data"]["SessionID"]
+        if session_id is None:
+            res = await self.http.post("/history/data/import", json=param)
+            session_id = str(res.json()["Data"]["SessionID"])
         try:
             await self.http.post(
-                f"/history/data/import/{sid}",
+                f"/history/data/import/{session_id}",
                 content=file_bytes,
                 headers={"Content-Type": "text/csv"},
             )
+        except Exception:
+            close_session = True  # the caller does not get the ID of a new session
+            raise
         finally:
-            try:
-                await self.http.delete(f"/history/data/import/{sid}")
-            except Exception:
-                logger.exception("Failed to close import session %s", sid)
-        return str(sid)
+            if close_session:
+                try:
+                    await self.close_import_session(session_id)
+                except Exception:
+                    logger.exception("Failed to close import session %s", session_id)
+        return session_id
+
+    async def close_import_session(self, session_id: str) -> None:
+        await self.http.delete(f"/history/data/import/{session_id}")
 
     async def import_udbf(
             self,
@@ -374,6 +388,14 @@ class HTTPTimeSeriesDriver(BaseDriver):
 
     async def close_udbf_session(self, session_id: str) -> None:
         await self.http.delete(f"/history/data/import/{session_id}")
+
+
+def _first_timeseries(res, model) -> Optional[TimeSeries]:
+    """None when the time range has no data: GI then sends an empty value, older versions break off after the key."""
+    if res.text.rstrip().endswith('"Data":'):
+        return None
+    body = res.json()
+    return model.model_validate(body).first_timeseries() if body.get("Data") else None
 
 
 def _to_frame(ts: TimeSeries, order: List[UUID]) -> pd.DataFrame:
