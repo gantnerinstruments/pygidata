@@ -270,6 +270,16 @@ def test_the_stream_in_memory_is_used_when_it_goes_back_far_enough():
     assert used(start=T0) == used(last="10min") == used(start=T0 + 450_000, archive=True) == {"/history/data"}
 
 
+def test_the_archive_is_completed_with_the_newest_data_in_memory():
+    server = Local()
+    server.stream = signal(500_000, 30_000, 10, 4)  # the recording ends at 600 s, the stream at 800 s
+    client = object.__new__(GIDataClient)
+    client._drivers = {"buffer": server, "history": server}
+    result = client.read([variable("fast")], T0 + 400_000, T0 + 900_000)
+    assert {url for url, _ in server.requests} == {"/history/data", "/buffer/data"}
+    assert 39_990 <= len(result.frame) <= 40_000 and result.frame.index.is_unique and result.complete
+
+
 def test_max_rows_chooses_the_step(client):
     result = client.read([variable("fast")], T0, T0 + 700_000, max_rows=500, how=("min", "max"))
     assert result.step == pd.Timedelta("2s") and len(result.frame) <= 500
@@ -307,6 +317,13 @@ def test_long_periods_are_split_for_gi_cloud():
     client._drivers = {"buffer": server, "history": server}
     result = client.read([variable("fast")], step="1s")
     assert len(server.requests) > 10 and len(result.frame) == 500
+
+
+@pytest.mark.parametrize("kind", [int, float, np.int64, np.float64, lambda ms: pd.Timestamp(ms, unit="ms", tz="UTC"),
+                                  lambda ms: pd.Timestamp(ms, unit="ms").isoformat(), lambda ms: np.datetime64(ms, "ms")])
+def test_a_time_can_be_given_in_many_ways(client, kind):
+    result = client.read([variable("fast")], kind(T0 + 10_000), kind(T0 + 20_000))
+    assert len(result.frame) == 1000 and result.frame.index[0] == pd.Timestamp(T0 + 10_000, unit="ms", tz="UTC")
 
 
 def test_nothing_there(client):

@@ -153,7 +153,7 @@ def _ms(value) -> Optional[float]:
     """Epoch milliseconds of a number, a text or a datetime. Without a time zone it is UTC."""
     if value is None:
         return None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, bool):
         return float(value)
     stamp = pd.Timestamp(value)
     stamp = stamp.tz_localize("UTC") if stamp.tzinfo is None else stamp
@@ -295,7 +295,11 @@ class Reader:
             found = self.run(self.history.list_measurements(sid, start=start and int(start), end=end and math.ceil(end), order="ASC"))
         except httpx.HTTPStatusError:  # never recorded
             found = []
-        return [self._part_of(one, [sid]) for one in found] or ([whole] if whole and archive is None else [])
+        parts = [self._part_of(one, [sid]) for one in found]
+        recorded = max((part.end for part in parts), default=0)
+        if whole and archive is None and whole.end > recorded:  # the recording ended earlier, or there is none
+            parts.append(_Part(sid, "buffer", None, max(whole.start, recorded), whole.end, whole.rate))
+        return parts
 
     def _rows(self, plan: _Plan) -> int:
         """Of the sources together: their times are usually different."""
