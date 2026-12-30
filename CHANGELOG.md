@@ -1,3 +1,25 @@
+## [0.6.0]
+
+### Added
+
+- `GIDataClient.read()` reads variables on every platform in the same way: a time range, the newest data or measurements,
+  also from several sources. `step` changes the sample rate with real averages, minima and maxima. On GI.bench and Q.core
+  they come from the statistics of the server or are calculated from all samples, because fewer points only leave out
+  samples there. `how="lttb"` keeps the shape of a curve for charts on GI.bench and Q.core
+- Large requests are refused before they load anything (`max_values`, 20 million by default) with a step that would fit.
+  `on_progress` reports the progress and can cancel
+- `GIDataClient.estimate()` returns the size of a request without loading it
+
+### Changed
+
+- A client can be used by several threads
+
+### Fixed
+
+- `fetch_history()` on GI.cloud returned only the last millisecond when no time range was given, and ignored the measurement
+- `fetch_buffer()` on GI.cloud chooses a coarser resolution when GI.cloud would refuse the request, for example for 24 hours
+  with the default number of points
+
 ## [0.5.6]
 
 ### Added

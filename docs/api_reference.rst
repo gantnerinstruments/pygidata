@@ -36,6 +36,39 @@ Return values
    * - ``get_measurement``
      - Measurement model or ``None``; local-only.
 
+Reading data
+------------
+
+``read()`` works in the same way on GI.cloud, GI.bench and Q.core:
+
+.. code-block:: python
+
+   flow, vibration = client.list_history_variables(source_id)[:2]
+
+   client.estimate([flow, vibration], "2025-01-01", "2025-02-01")       # size, without loading
+   result = client.read([flow, vibration], "2025-01-01", "2025-02-01", step="1min", how=("mean", "min", "max"))
+   result = client.read({"Flow": flow}, last="7d", max_rows=5000)       # chooses the step
+   result = client.read([flow], measurement=client.list_history_measurements(source_id)[0])
+
+   result.frame, result.units, result.step, result.complete
+
+.. list-table::
+   :header-rows: 1
+
+   * - Purpose
+     - Arguments
+   * - Calculate, train a model
+     - ``step`` with ``how="mean"``
+   * - Chart that keeps the peaks
+     - ``max_rows`` with ``how=("min", "max")``
+   * - Shape of a curve (GI.bench and Q.core)
+     - ``max_rows`` with ``how="lttb"``. It prefers extreme values, so do not calculate with them. Times are exact to one step
+   * - Every recorded sample
+     - no ``step``. Requests above ``max_values`` raise ``ReadTooLarge``
+
+``fetch_buffer`` and ``fetch_history`` with few ``points`` return averages on GI.cloud, but single samples on GI.bench and
+Q.core: peaks between them are missing.
+
 Conventions
 -----------
 

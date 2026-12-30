@@ -34,6 +34,9 @@ _ANALYTICS_INTERVALS_MS = (
 )
 
 
+MAX_AVERAGES = 43_200
+
+
 def _resolution_for_points(duration_ms: int, points: float) -> Optional[Resolution]:
     if not math.isfinite(points) or points < 0:
         raise ValueError("points must be finite and non-negative")
@@ -44,6 +47,14 @@ def _resolution_for_points(duration_ms: int, points: float) -> Optional[Resoluti
         (resolution for resolution, width in _ANALYTICS_INTERVALS_MS if width <= interval_ms),
         None,
     )
+
+
+def _resolution_that_fits(resolution: Optional[Resolution], duration_ms: float) -> Optional[Resolution]:
+    """GI.cloud refuses more than MAX_AVERAGES per request: a coarser one then."""
+    widths = dict(_ANALYTICS_INTERVALS_MS)
+    if resolution not in widths or duration_ms / widths[resolution] <= MAX_AVERAGES:
+        return resolution
+    return next(other for other, width in reversed(_ANALYTICS_INTERVALS_MS) if duration_ms / width <= MAX_AVERAGES)
 
 
 def _now_ms() -> int:
@@ -287,6 +298,7 @@ class CloudGQLDriver(BaseDriver):
             end_ms: float = 0,
             points: Optional[int] = None,
             resolution: Optional[Resolution] = None,
+            measurement_id: Optional[Union[str, UUID]] = None,
     ) -> pd.DataFrame:
         """Fetch a fixed resolution without thinning, or an approximate point budget."""
         if resolution is not None:
@@ -297,11 +309,12 @@ class CloudGQLDriver(BaseDriver):
         frm, to = _window(start_ms, end_ms)
         if resolution is None:
             points = 2048 if points is None else points
-            resolution = _resolution_for_points(to - frm, points)
+            resolution = _resolution_that_fits(_resolution_for_points(to - frm, points), to - frm)
         by_sid: Dict[str, List[UUID]] = defaultdict(list)
         for selector in selectors:
             by_sid[str(selector.SID)].append(selector.VID)
 
+        only = f', mid: "{measurement_id}"' if measurement_id else ""
         frames: List[pd.DataFrame] = []
         for sid, vids in by_sid.items():
             fields = await self._vid_to_fieldnames(sid, vids)
@@ -322,7 +335,7 @@ class CloudGQLDriver(BaseDriver):
                 columns = " ".join(f"{field} {{ avg }}" for field in fields)
                 q = f'''
                 {{
-                  analytics(from: {frm}, to: {to}, resolution: {resolution.value}, sid: "{sid}") {{
+                  analytics(from: {frm}, to: {to}, resolution: {resolution.value}, sid: "{sid}"{only}) {{
                     ts
                     {columns}
                   }}
@@ -356,12 +369,18 @@ class CloudGQLDriver(BaseDriver):
             points: Optional[int] = None,
             resolution: Optional[Resolution] = None,
     ) -> pd.DataFrame:
+        if not start_ms and not end_ms and measurement_id and selectors:  # the whole measurement
+            found = await self.list_measurements(selectors[0].SID, measurements=[measurement_id])
+            if not found:
+                return pd.DataFrame()
+            start_ms, end_ms = found[0].absolute_start, found[0].last_ts + 1000  # the second of the last sample
         return await self.fetch_buffer(
             selectors,
             start_ms=start_ms,
             end_ms=end_ms,
             points=points,
             resolution=resolution,
+            measurement_id=measurement_id,
         )
 
     async def _stream_name(self, sid: Union[str, UUID, int]) -> str:

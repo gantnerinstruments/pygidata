@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from typing import Any, Dict, List, Optional, Tuple, Union, Type, Iterable
+import threading
+from typing import Callable, Any, Dict, List, Optional, Tuple, Union, Type, Iterable
 from uuid import UUID
 
 import nest_asyncio
@@ -24,6 +25,7 @@ from gi_data.mapping.models import (GIStream, GIStreamVariable,
                                     CSVSettings, LogSettings,
                                     CSVImportSettings, GIHistoryMeasurement)
 from gi_data.utils.logging import setup_module_logger
+from gi_data.reading import MAX_VALUES, Reader, ReadEstimate, ReadResult
 
 logger = setup_module_logger(__name__, level=logging.DEBUG)
 PACKAGE_PREFIX = "gi_data"
@@ -33,6 +35,7 @@ PACKAGE_PREFIX = "gi_data"
 
 
 _SYNC_LOOP: asyncio.AbstractEventLoop | None = None
+_SYNC_LOCK = threading.RLock()  # the loop belongs to the whole process, but only one thread can run it
 
 
 def _get_or_create_sync_loop() -> asyncio.AbstractEventLoop:
@@ -64,8 +67,9 @@ def _run(fut, as_task: bool = True):
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        loop = _get_or_create_sync_loop()
-        return loop.run_until_complete(_to_task(fut, as_task, loop))
+        with _SYNC_LOCK:
+            loop = _get_or_create_sync_loop()
+            return loop.run_until_complete(_to_task(fut, as_task, loop))
     else:
         nest_asyncio.apply(loop)
         return loop.run_until_complete(_to_task(fut, as_task, loop))
@@ -300,6 +304,36 @@ class GIDataClient:
                 resolution=resolution,
             )
         )
+
+    # --------------------------- reading ------------------------------ #
+    def estimate(self, variables, start=None, end=None, *, last=None, measurement=None, step=None, how="mean",
+                 max_rows: Optional[int] = None, archive: Optional[bool] = None) -> ReadEstimate:
+        """How much `read()` would load with the same arguments, without loading it."""
+        reader = Reader(self._drivers, _run)
+        return reader.plan(variables, start, end, last, measurement, step, how, max_rows, archive, None)[1]
+
+    def read(self, variables, start=None, end=None, *, last=None, measurement=None, step=None, how="mean",
+             max_rows: Optional[int] = None, max_values: Optional[int] = MAX_VALUES, archive: Optional[bool] = None,
+             on_progress: Optional[Callable[[float], None]] = None) -> ReadResult:
+        """Read variables from any GI platform, also from different sources, into one DataFrame.
+
+        variables: variables of `list_buffer_variables()` or `list_history_variables()`, or `{name: variable}`.
+        start, end: text, datetime or epoch milliseconds, UTC without a time zone. `last="7d"` ends with the newest data.
+        measurement: one or several measurements of `list_history_measurements()` instead of a time range.
+        step: another sample rate, for example `"100ms"` or `"1h"`. By default every recorded sample is read.
+        how: what a row is calculated from the samples of its step: "mean", "min", "max" or several of them. "lttb" (GI.bench
+            and Q.core, with max_rows) keeps the shape of a curve for a chart. Do not calculate with its values: it prefers
+            extreme ones, and their times are only exact to one step.
+        max_rows: choose the step so that there are at most about this many rows.
+        max_values: raises `ReadTooLarge` before anything is loaded. None removes the limit.
+        archive: GI.bench and Q.core keep streams in memory and recordings in the archive. By default the stream is used when it
+            goes back far enough.
+        on_progress: called with 0 to 1 after every part. An exception raised there cancels the reading.
+        """
+        reader = Reader(self._drivers, _run)
+        plan, estimate = reader.plan(variables, start, end, last, measurement, step, how, max_rows, archive, max_values)
+        reader.check(plan, estimate, max_values)
+        return reader.read(plan, on_progress)
 
     # -------------------------- websocket ---------------------------- #
     async def stream_online(
