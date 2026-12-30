@@ -43,12 +43,14 @@ Reading data
 
 .. code-block:: python
 
-   flow, vibration = client.list_history_variables(source_id)[:2]
+   source = client.list_sources()[0]                                    # streams and recordings
+   flow, vibration = client.list_source_variables(source.id)[:2]
+   client.time_range(source.id)                                         # first and last sample
 
    client.estimate([flow, vibration], "2025-01-01", "2025-02-01")       # size, without loading
    result = client.read([flow, vibration], "2025-01-01", "2025-02-01", step="1min", how=("mean", "min", "max"))
    result = client.read({"Flow": flow}, last="7d", max_rows=5000)       # chooses the step
-   result = client.read([flow], measurement=client.list_history_measurements(source_id)[0])
+   result = client.read([flow], measurement=client.list_history_measurements(source.id)[0])
 
    result.frame, result.units, result.step, result.complete
 

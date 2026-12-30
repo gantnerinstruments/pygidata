@@ -68,6 +68,23 @@ class ReadTooLarge(ValueError):
                          f"{max_values:,}.{hint} A script can raise the limit with max_values.")
 
 
+@dataclass(frozen=True)
+class GISource:
+    """A stream, a recording, or both with the same ID."""
+    id: str
+    name: str
+    stream: bool  # GI.bench and Q.core keep only the newest data of a stream
+    recorded: bool  # GI.bench and Q.core: in the data archive. False on GI.cloud, where every stream is permanent
+
+
+@dataclass(frozen=True)
+class SourceRange:
+    """The recorded time of a source in epoch milliseconds. `end` is the last sample, on GI.cloud exact to a second."""
+    start: float
+    end: float
+    sample_rate_hz: float
+
+
 @dataclass
 class ReadResult:
     frame: pd.DataFrame  # one column per variable, or (variable, aggregate). The index is the time in UTC
@@ -173,6 +190,32 @@ class Reader:
         self.cloud = self.buffer.name == "cloud_gql"
         self.complete = True
 
+    # ---- sources
+
+    def sources(self) -> List[GISource]:
+        streams = {str(one.id): one.name for one in self.run(self.buffer.list_buffer_sources())}
+        recorded = {} if self.cloud else {str(one.id): one.name for one in self.run(self.history.list_buffer_sources())}
+        return [GISource(sid, name, sid in streams, sid in recorded) for sid, name in {**recorded, **streams}.items()]
+
+    def variables(self, sid: str) -> list:
+        """Of the stream, otherwise of the newest recording."""
+        try:
+            found = self.run(self.buffer.list_buffer_variables(sid))
+        except httpx.HTTPStatusError as error:
+            if self.cloud or error.response.status_code not in (404, 409):
+                raise
+            found = []
+        return found or ([] if self.cloud else self.run(self.history.list_buffer_variables(sid)))
+
+    def time_range(self, sid: str) -> Optional[SourceRange]:
+        parts = self._find(sid, None, None, None, None if self.cloud else True)
+        if not self.cloud:
+            parts += self._find(sid, None, None, None, False)
+        if not parts:
+            return None
+        end = max(part.end - (1000 if self.cloud else 1000 / (part.rate or 1000)) for part in parts)
+        return SourceRange(min(part.start for part in parts), end, max(part.rate for part in parts))
+
     # ---- planning
 
     def plan(self, variables, start, end, last, measurement, step, how, max_rows, archive, max_values) -> Tuple[_Plan, ReadEstimate]:
@@ -215,9 +258,23 @@ class Reader:
         if sid not in sids:
             raise ValueError(f"The measurement {measurement.id} belongs to another source than the variables")
         rate = max(measurement.sample_rate_hz, 0)
-        end = measurement.last_ts if 0 < measurement.last_ts < MAX_MS else pd.Timestamp.now("UTC").timestamp() * 1000
+        end = measurement.last_ts
+        if not 0 < end < MAX_MS:
+            end = pd.Timestamp.now("UTC").timestamp() * 1000 if self.cloud else self._last_row(sid, str(measurement.id), measurement.absolute_start)
         end += 1000 if self.cloud else 1000 / (rate or 1000)  # GI.cloud only knows the second of the last sample
         return _Part(sid, "cloud" if self.cloud else "history", str(measurement.id), measurement.absolute_start, end, rate)
+
+    def _last_row(self, sid: str, mid: str, start: float) -> float:
+        """The end of a measurement that was cut off. First about, then exactly."""
+        part, column = _Part(sid, "history", mid, start, start, 0), _Column("value", sid, str(self.variables(sid)[0].id))
+        end = pd.Timestamp.now("UTC").timestamp() * 1000
+        for _ in range(2):
+            rows = self.run(self._local_rows(part, [column], start, end, RAW_VALUES, MISSING_ROWS + 1))
+            if len(rows) < 2:
+                break
+            start, end = float(rows.index[-1]), float(rows.index[-1]) + 2 * float(rows.index[-1] - rows.index[-2])
+        self.complete = True
+        return start
 
     def _find(self, sid: str, start: Optional[float], end: Optional[float], last, archive: Optional[bool]) -> List[_Part]:
         if self.cloud:

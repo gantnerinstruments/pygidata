@@ -45,7 +45,7 @@ class Local:
     async def list_buffer_sources(self):
         if self.stream is None:
             return []
-        return [SimpleNamespace(id="fast", first_ts=float(self.stream.index[0]), last_ts=float(self.stream.index[-1]), sample_rate_hz=100)]
+        return [SimpleNamespace(id="fast", name="Fast", first_ts=float(self.stream.index[0]), last_ts=float(self.stream.index[-1]), sample_rate_hz=100)]
 
     async def list_measurements(self, sid, start=None, end=None, limit=None, order="DESC"):
         found = [measurement(name, sid, self.parts[name], 7000 if sid == "slow" else 10) for name in self.sources.get(sid, [])]
@@ -193,6 +193,39 @@ def test_variables_of_several_sources():
     assert list(result.frame) == ["A", "A (2)"] and result.frame["A (2)"].count() < result.frame["A"].count()
 
 
+def test_streams_and_recordings_are_one_list():
+    server = Local()
+    server.stream = server.parts["m2"]
+
+    async def sources():
+        return [SimpleNamespace(id="fast", name="Fast"), SimpleNamespace(id="slow", name="Slow")]
+
+    async def variables(sid):
+        return [variable(sid)]
+
+    async def nothing(sid):
+        server.answer({}, 404)
+
+    server.list_buffer_variables = nothing
+    recordings = SimpleNamespace(name="local_http", http=server, list_measurements=server.list_measurements,
+                                 list_buffer_sources=sources, list_buffer_variables=variables)
+    client = object.__new__(GIDataClient)
+    client._drivers = {"buffer": server, "history": recordings}
+
+    assert [(one.id, one.stream, one.recorded) for one in client.list_sources()] == [("fast", True, True), ("slow", False, True)]
+    assert client.list_source_variables("slow")[0].sid == "slow"
+    found = client.time_range("fast")
+    assert (found.start, found.end, found.sample_rate_hz) == (T0, server.parts["m2"].index[-1], 100)
+    assert client.time_range("other") is None
+
+
+def test_the_time_range_of_gi_cloud_ends_with_the_second_of_the_last_sample():
+    server = Cloud()
+    client = object.__new__(GIDataClient)
+    client._drivers = {"buffer": server, "history": server}
+    assert client.time_range("fast").end == server.parts["m2"].index[-1] // 1000 * 1000
+
+
 def test_measurements_can_be_chosen(client, server):
     found = asyncio.run(server.list_measurements("fast"))
     result = client.read([variable("fast")], measurement=found[-1])
@@ -210,9 +243,16 @@ def test_the_end_of_a_measurement_that_was_cut_off_is_unknown():
     server = Local()
     one = measurement("m1", "fast", server.parts["m1"], 10)
     one.last_ts = 1.9e13
+
+    async def variables(sid):
+        return [variable(sid)]
+
+    server.list_buffer_variables = variables
     client = object.__new__(GIDataClient)
     client._drivers = {"buffer": server, "history": server}
-    assert client.estimate([variable("fast")], measurement=one).end < pd.Timestamp.now("UTC") + pd.Timedelta("1min")
+    end = client.estimate([variable("fast")], measurement=one).end.timestamp() * 1000
+    assert abs(end - server.parts["m1"].index[-1]) <= 30  # taken from the rows, not the time of the server
+    assert client.read([variable("fast")], measurement=one).complete
 
 
 def test_the_stream_in_memory_is_used_when_it_goes_back_far_enough():

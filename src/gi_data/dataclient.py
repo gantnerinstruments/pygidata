@@ -25,7 +25,7 @@ from gi_data.mapping.models import (GIStream, GIStreamVariable,
                                     CSVSettings, LogSettings,
                                     CSVImportSettings, GIHistoryMeasurement)
 from gi_data.utils.logging import setup_module_logger
-from gi_data.reading import MAX_VALUES, Reader, ReadEstimate, ReadResult
+from gi_data.reading import MAX_VALUES, GISource, Reader, ReadEstimate, ReadResult, SourceRange
 
 logger = setup_module_logger(__name__, level=logging.DEBUG)
 PACKAGE_PREFIX = "gi_data"
@@ -306,6 +306,18 @@ class GIDataClient:
         )
 
     # --------------------------- reading ------------------------------ #
+    def list_sources(self) -> List[GISource]:
+        """Streams and recordings together, on every platform."""
+        return Reader(self._drivers, _run).sources()
+
+    def list_source_variables(self, source_id: Union[UUID, int, str]) -> list:
+        """The variables of a stream or a recording."""
+        return Reader(self._drivers, _run).variables(str(source_id))
+
+    def time_range(self, source_id: Union[UUID, int, str]) -> Optional[SourceRange]:
+        """First and last sample of a source, in memory or recorded. None without data."""
+        return Reader(self._drivers, _run).time_range(str(source_id))
+
     def estimate(self, variables, start=None, end=None, *, last=None, measurement=None, step=None, how="mean",
                  max_rows: Optional[int] = None, archive: Optional[bool] = None) -> ReadEstimate:
         """How much `read()` would load with the same arguments, without loading it."""
@@ -317,7 +329,7 @@ class GIDataClient:
              on_progress: Optional[Callable[[float], None]] = None) -> ReadResult:
         """Read variables from any GI platform, also from different sources, into one DataFrame.
 
-        variables: variables of `list_buffer_variables()` or `list_history_variables()`, or `{name: variable}`.
+        variables: variables of `list_source_variables()`, or `{name: variable}`.
         start, end: text, datetime or epoch milliseconds, UTC without a time zone. `last="7d"` ends with the newest data.
         measurement: one or several measurements of `list_history_measurements()` instead of a time range.
         step: another sample rate, for example `"100ms"` or `"1h"`. By default every recorded sample is read.

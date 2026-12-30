@@ -8,6 +8,7 @@
   samples there. `how="lttb"` keeps the shape of a curve for charts on GI.bench and Q.core
 - Large requests are refused before they load anything (`max_values`, 20 million by default) with a step that would fit.
   `on_progress` reports the progress and can cancel
+- `list_sources()`, `list_source_variables()` and `time_range()` treat streams and recordings in the same way on every platform
 - `GIDataClient.estimate()` returns the size of a request without loading it
 
 ### Changed
